@@ -372,7 +372,11 @@ async function renderStats() {
   fill(l.items);
   const logs = h("div", { class: "card" }, h("div", { class: "row" }, h("h3", { class: "grow" }, "ログ", tip("操作とジョブの記録です。「詳細」は、ジョブの各段階（何件取れたか、なぜ取り込まなかったか）の記録で、7日で削除されます。それ以外は60日で削除されます。トークンや投稿の本文は記録しません。")), lvl),
     h("table", {}, h("thead", {}, h("tr", {}, ["日時", "レベル", "種類", "内容"].map((c) => h("th", {}, c)))), tbody));
-  view.replaceChildren(tiles, bars, cats, logs);
+  const perAcct = (s.by_account || []).length ? h("div", { class: "card" }, h("h3", {}, "アカウント別", tip("各アカウントの、受信（累計）・今月の送信・処理待ちの件数です。費用は、送信ぶんだけの概算です（読み取りの費用は、アカウントごとには分けていません）。")),
+    h("table", {}, h("tr", {}, ["アカウント", "受信（累計）", "今月の送信", "処理待ち", "送信の概算費用"].map((c) => h("th", {}, c))),
+      ...s.by_account.map((a) => h("tr", {}, h("td", {}, `@${a.username}`), h("td", {}, a.received), h("td", {}, a.sent_month), h("td", {}, a.pending), h("td", {}, `$${a.est_cost_usd}`)))),
+    h("div", { class: "muted" }, `合計: 受信 ${s.total_mentions}件・今月の送信 ${s.month.sent}件`)) : null;
+  view.replaceChildren(...[tiles, perAcct, bars, cats, logs].filter(Boolean));
 }
 
 // ---------- 設定 ----------

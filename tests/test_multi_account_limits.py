@@ -136,3 +136,35 @@ def test_cancel_queued_refunds_both_counters(app):
     app.x.add_mentions(["可愛い"], ["555"], account="9998")
     app.jobs.run("manual")
     assert any(x["account_id"] == "9998" for x in app.sendq.queued())               # 枠が戻っているので、また入る
+
+
+def test_telegram_message_names_the_account_only_with_several(app):
+    api = connect(app, 1)
+    first_run(app)
+    only_rule(app, categories=["fan"], actions=[{"type": "queue_reply", "source": "template", "template_category": "fan"}])
+    app.x.add_mentions(["可愛い"], ["1"], account="9999")
+    app.jobs.run("manual")
+    m = items(app)[0]
+    assert "アカウント:" not in app.telegram.format_item(m)                          # 1つだけなら、出さない
+    connect(app, 1)
+    first_run(app)                                                                   # 2つ目の、初回
+    assert "アカウント: @example_mock\n" in app.telegram.format_item(m)
+    app.x.add_mentions(["可愛い"], ["2"], account="9998")
+    app.jobs.run("manual")
+    b = [x for x in items(app) if x["account_id"] == "9998"][0]
+    assert "アカウント: @example_mock2" in app.telegram.format_item(b, "✅ 承認しました")
+
+
+def test_stats_by_account(app):
+    api = setup(app)
+    only_rule(app, categories=["fan"], actions=[{"type": "queue_reply", "source": "template", "template_category": "fan"}])
+    feed(app, 2, 1)
+    st = api.handle("GET", "/api/stats")[1]
+    rows = {a["username"]: a for a in st["by_account"]}
+    assert rows["example_mock"]["received"] == 2 and rows["example_mock2"]["received"] == 1 and rows["example_mock"]["pending"] == 2
+    assert st["total_mentions"] == 3
+
+
+def test_stats_has_no_breakdown_for_one_account(app):
+    api = connect(app, 1)
+    assert api.handle("GET", "/api/stats")[1]["by_account"] == []

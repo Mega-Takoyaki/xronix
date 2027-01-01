@@ -503,7 +503,7 @@ class Api:
 
     # --- 統計・ログ ---
     def stats(self, q, b) -> Result:
-        return _ok(stats_mod.build(self.app.repo, self.app.now))
+        return _ok(stats_mod.build(self.app.repo, self.app.now, accounts=self.app.accounts.list()))
 
     def logs(self, q, b) -> Result:
         level = q.get("level", "")  # 空: 詳細以外すべて。"all": 詳細も含める。
