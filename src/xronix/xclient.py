@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import time
 import secrets as pysecrets
 import urllib.parse
@@ -223,35 +224,43 @@ class MockX:
         self.quotes_db: dict[str, list[dict]] = {}  # 投稿ID → その引用
         self.search_index: list[dict] = []  # Xの検索に載っている投稿（診断のモック用）
         self.fail_next_like = False
+        self.liked_by: list[tuple[str, str]] = []
+        self.connect_as = self.ME  # 次に接続するモックのアカウントID（複数アカウントの動作確認用）
         self._seq = 1_900_000_000_000_000_000
         self.fail_next_create: str | None = None  # テスト用: "definite" | "unknown"
 
     ME = "9999"
 
-    def add_mentions(self, texts: list[str], author_ids: list[str] | None = None, shapes: list[str] | None = None) -> list[dict]:
+    @staticmethod
+    def username_of(account_id: str) -> str:
+        return "example_mock" if account_id == "9999" else f"example_mock{9999 - int(account_id) + 1}"
+
+    def add_mentions(self, texts: list[str], author_ids: list[str] | None = None, shapes: list[str] | None = None, account: str | None = None) -> list[dict]:
         """shapes: 各メンションの形。reply_to_post（自投稿への返信）/ reply_to_reply（自分の返信への返信）/ mention（返信ではない）/ quote（引用）。"""
         out = []
+        me = account or self.ME
         for i, t in enumerate(texts):
             self._seq += 1
             shape = (shapes or [])[i] if shapes else "reply_to_post"
             tid = str(self._seq)
-            root = "1800000000000000000"
+            root = "1800000000000000000" if me == self.ME else f"18{me}0000000000000"[:19]  # アカウントごとに、別の元投稿
             tw = {
                 "id": tid, "text": t, "author_id": (author_ids or [])[i] if author_ids else str(1000 + i),
                 "created_at": "2026-10-12T00:00:00.000Z", "conversation_id": root,
                 "public_metrics": {"like_count": 0, "reply_count": 0, "retweet_count": 0, "quote_count": 0},
+                "_account": me,
             }
             if shape == "reply_to_post":
                 tw["referenced_tweets"] = [{"type": "replied_to", "id": root}]
-                tw["in_reply_to_user_id"] = self.ME
-                self.tweets_db.setdefault(root, {"id": root, "text": "（自分の投稿）元の投稿の本文", "author_id": self.ME, "conversation_id": root})
+                tw["in_reply_to_user_id"] = me
+                self.tweets_db.setdefault(root, {"id": root, "text": "（自分の投稿）元の投稿の本文", "author_id": me, "conversation_id": root})
             elif shape == "reply_to_reply":
-                parent = "1800000000000000001"
+                parent = root[:-1] + "1"
                 tw["referenced_tweets"] = [{"type": "replied_to", "id": parent}]
-                tw["in_reply_to_user_id"] = self.ME
-                self.tweets_db.setdefault(parent, {"id": parent, "text": "（自分の返信）ありがとうございます！", "author_id": self.ME, "conversation_id": root,
+                tw["in_reply_to_user_id"] = me
+                self.tweets_db.setdefault(parent, {"id": parent, "text": "（自分の返信）ありがとうございます！", "author_id": me, "conversation_id": root,
                                                   "referenced_tweets": [{"type": "replied_to", "id": root}]})
-                self.tweets_db.setdefault(root, {"id": root, "text": "（自分の投稿）元の投稿の本文", "author_id": self.ME, "conversation_id": root})
+                self.tweets_db.setdefault(root, {"id": root, "text": "（自分の投稿）元の投稿の本文", "author_id": me, "conversation_id": root})
             elif shape == "quote":
                 tw["referenced_tweets"] = [{"type": "quoted", "id": root}]
             else:  # mention
@@ -261,9 +270,9 @@ class MockX:
             out.append(tw)
         return out
 
-    def add_post(self, text: str, likes: int = 0, reposts: int = 0, replies: int = 0, quotes: int = 0, impressions: int = 0) -> dict:
+    def add_post(self, text: str, likes: int = 0, reposts: int = 0, replies: int = 0, quotes: int = 0, impressions: int = 0, account: str | None = None) -> dict:
         self._seq += 1
-        p = {"id": str(self._seq), "text": text, "created_at": "2026-10-12T00:00:00.000Z",
+        p = {"id": str(self._seq), "text": text, "created_at": "2026-10-12T00:00:00.000Z", "_account": account or self.ME,
              "public_metrics": {"like_count": likes, "retweet_count": reposts, "reply_count": replies, "quote_count": quotes, "impression_count": impressions}}
         self.posts.append(p)
         return p
@@ -273,10 +282,11 @@ class MockX:
         return {"tweets": found, "reads": len(found)}
 
     def own_posts(self, token, user_id, start_time, max_results=20):
-        return {"tweets": list(self.posts)[:max_results], "reads": min(len(self.posts), max_results)}
+        mine = [p for p in self.posts if p.get("_account", self.ME) == user_id][:max_results]
+        return {"tweets": mine, "reads": len(mine)}
 
     def replies_to_me(self, token, username, since_id, max_pages=3):
-        tw = sorted(self.replies_queue, key=lambda t: int(t["id"]), reverse=True)
+        tw = sorted((t for t in self.replies_queue if t.get("_account") in (None, self._id_of(username))), key=lambda t: int(t["id"]), reverse=True)
         if since_id:
             tw = [t for t in tw if int(t["id"]) > int(since_id)]
         return {"tweets": tw, "newest_id": tw[0]["id"] if tw else None, "reads": len(tw), "truncated": False}
@@ -300,13 +310,30 @@ class MockX:
             self.fail_next_like = False
             raise XError("モックの失敗", 403)
         self.liked.append(tweet_id)
+        self.liked_by.append((tweet_id, user_id))
 
-    def exchange_code(self, *a, **k): return {"access_token": "mock-access", "refresh_token": "mock-refresh", "expires_in": 7200}
-    def refresh(self, *a, **k): return {"access_token": "mock-access-" + new_id(), "refresh_token": "mock-refresh-" + new_id(), "expires_in": 7200}
-    def me(self, token): return {"id": "9999", "username": "example_mock", "name": "モック"}
+    def _id_of(self, username: str) -> str | None:
+        m = re.fullmatch(r"example_mock(\d*)", username or "")
+        return None if not m else (self.ME if not m.group(1) else str(9999 - int(m.group(1)) + 1))
+
+    @staticmethod
+    def _account_in(token: str) -> str:
+        m = re.search(r"mock-(?:access|refresh)-(\d{4})", token or "")
+        return m.group(1) if m else MockX.ME
+
+    def exchange_code(self, *a, **k):
+        return {"access_token": f"mock-access-{self.connect_as}", "refresh_token": f"mock-refresh-{self.connect_as}", "expires_in": 7200}
+
+    def refresh(self, client_id="", client_secret="", refresh_token="", *a, **k):
+        acct = self._account_in(refresh_token)
+        return {"access_token": f"mock-access-{acct}-" + new_id(), "refresh_token": f"mock-refresh-{acct}-" + new_id(), "expires_in": 7200}
+
+    def me(self, token):
+        acct = self._account_in(token)
+        return {"id": acct, "username": self.username_of(acct), "name": "モック"}
 
     def mentions(self, token, user_id, since_id, max_pages=3, max_results=100):
-        tw = sorted(self.queue, key=lambda t: int(t["id"]), reverse=True)
+        tw = sorted((t for t in self.queue if t.get("_account", self.ME) == user_id), key=lambda t: int(t["id"]), reverse=True)
         if since_id:
             tw = [t for t in tw if int(t["id"]) > int(since_id)]
         return {"tweets": tw, "newest_id": tw[0]["id"] if tw else None, "reads": len(tw), "truncated": False}
@@ -315,7 +342,7 @@ class MockX:
         if self.fail_next_create:
             kind, self.fail_next_create = self.fail_next_create, None
             raise CreateError("モックの失敗", 403 if kind == "definite" else None, definite=kind == "definite")
-        self.sent.append({"text": text, "in_reply_to": in_reply_to})
+        self.sent.append({"text": text, "in_reply_to": in_reply_to, "account": self._account_in(token)})
         return "mock-" + new_id()
 
 

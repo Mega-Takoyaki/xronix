@@ -21,8 +21,8 @@ def _res(t: str, ok: bool, detail: str) -> dict:
 
 
 class ActionEngine:
-    def __init__(self, repo, settings, x, tokens, ai, templates, notifier, sender, logger, now=utcnow, sendq=None):
-        self.repo, self.settings, self.x, self.tokens, self.sendq = repo, settings, x, tokens, sendq
+    def __init__(self, repo, settings, x, tokens, ai, templates, notifier, sender, logger, now=utcnow, sendq=None, accounts=None):
+        self.repo, self.settings, self.x, self.tokens, self.sendq, self.accounts = repo, settings, x, tokens, sendq, accounts
         self.ai, self.templates, self.notifier, self.sender, self.log, self.now = ai, templates, notifier, sender, logger, now
 
     def _count(self, name: str) -> str:
@@ -70,7 +70,8 @@ class ActionEngine:
         if self.repo.incr("state", self._count("likes"), "count", 1, max_value=limit) is None:
             return _res("like", False, f"1日のいいね上限（{limit}件）に達したため、付けませんでした")
         try:
-            self.x.like(self.tokens.get_access_token(), self.settings.get("x")["user_id"], item["target_tweet_id"])
+            acct = self.accounts.resolve(item.get("account_id", "")) if self.accounts else None
+            self.x.like(self.tokens.get_access_token(item.get("account_id", "")), acct["id"] if acct else self.settings.get("x")["user_id"], item["target_tweet_id"])
         except Exception as e:  # noqa: BLE001
             self.repo.incr("state", self._count("likes"), "count", -1)
             self.log.error("action", f"いいねに失敗しました: {e}", mention_id=item["id"])
@@ -110,8 +111,9 @@ class ActionEngine:
 
     def _thread(self, item: dict, depth: int, run: dict | None) -> list[str]:
         """返信先をたどって、スレッドの流れ（古い順）を取る。取得した件数ぶん、読み取り料金がかかる。"""
-        me = self.settings.get("x")["user_id"]
-        token = self.tokens.get_access_token()
+        acct = self.accounts.resolve(item.get("account_id", "")) if self.accounts else None
+        me = acct["id"] if acct else self.settings.get("x")["user_id"]
+        token = self.tokens.get_access_token(item.get("account_id", ""))
         lines: list[str] = []
         tid = item.get("parent_id", "")
         for _ in range(depth):

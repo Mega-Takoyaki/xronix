@@ -82,7 +82,8 @@ async function refreshStatus() {
   banner.hidden = status.mode !== "mock" && !status.auth_error;
   banner.textContent = status.auth_error ? "Xの認可が切れています。設定でXと再接続してください。" : "モックモードです。Xへは何も送信されません。";
   $("#chips").replaceChildren(...[
-    h("span", { class: "chip " + (status.x_connected ? "good" : "bad") }, status.x_connected ? `X: @${status.username}` : "X: 未接続"),
+    h("span", { class: "chip " + (status.x_connected ? "good" : "bad") }, status.accounts && status.accounts.length ? `X: ${status.accounts.map((a) => "@" + a.username).join("、")}` : "X: 未接続"),
+    ...((status.accounts || []).filter((a) => a.auth_error).map((a) => h("span", { class: "chip bad" }, `@${a.username}: 再接続が必要`))),
     h("span", { class: "chip" }, `本日の送信 ${status.sent_today}/${status.daily_limit}`),
     h("span", { class: "chip " + (status.job_enabled ? "good" : "") }, status.job_enabled ? `定期処理: 次回 ${fmtSec(status.next_due)}` : "定期処理: 停止中"),
     status.unknown ? h("span", { class: "chip bad" }, `結果不明 ${status.unknown}件`) : null,
@@ -112,6 +113,7 @@ function mentionCard(m, queue) {
   const head = h("div", { class: "row" },
     m.metric ? null : h("span", { class: `tag ${m.category}` }, m.label), h("span", { class: "tag" }, STATE[m.state] || m.state),
     m.kind_label ? h("span", { class: "tag" }, m.kind_label) : null,
+    (status.accounts || []).length > 1 && m.account_username ? h("span", { class: "tag account" }, `@${m.account_username}`) : null,
     h("span", { class: "muted grow" }, m.metric ? `${m.metric.label} ${m.metric.value}件（基準 ${m.metric.threshold}件）・ ${fmt(m.fetched_at)}` : `ユーザーID ${m.author_id} ・ ${fmt(m.created_at || m.fetched_at)}${m.source ? ` ・ 取得元: ${m.source}` : ""}`),
     h("a", { href: `https://x.com/i/web/status/${m.target_tweet_id || m.id}`, target: "_blank", rel: "noopener noreferrer" }, "Xで開く"),
   );
@@ -167,9 +169,18 @@ async function block(m) {
 }
 async function resolve(id, outcome) { await act(() => api("POST", `/api/mentions/${id}/resolve`, { outcome }), "記録しました"); await refreshStatus(); render(); }
 
+let accountFilter = "";  // 承認待ち・履歴の、アカウントでの絞り込み（空: すべて）
+function accountFilterBar(reload) {
+  const accts = status.accounts || [];
+  if (accts.length < 2) { accountFilter = ""; return null; }
+  const sel = h("select", { onchange: (e) => { accountFilter = e.target.value; reload(); } },
+    [["", "すべてのアカウント"], ...accts.map((a) => [a.id, `@${a.username}`])].map(([v, t]) => h("option", { value: v, selected: v === accountFilter }, t)));
+  sel.value = accountFilter;
+  return h("div", { class: "row", style: "margin-bottom:10px" }, h("span", { class: "muted" }, "アカウント"), sel);
+}
 async function renderQueue(queue) {
-  const { items } = await api("GET", `/api/mentions?view=${queue ? "queue" : "history"}`);
-  view.replaceChildren(...(items.length ? items.map((m) => mentionCard(m, queue)) : [h("div", { class: "empty" }, queue ? "承認待ちはありません" : "履歴はまだありません")]));
+  const { items } = await api("GET", `/api/mentions?view=${queue ? "queue" : "history"}${accountFilter ? `&account=${accountFilter}` : ""}`);
+  view.replaceChildren(...[accountFilterBar(() => renderQueue(queue)), ...(items.length ? items.map((m) => mentionCard(m, queue)) : [h("div", { class: "empty" }, queue ? "承認待ちはありません" : "履歴はまだありません")])].filter(Boolean));
 }
 
 // ---------- 定型文 ----------
@@ -268,12 +279,15 @@ async function renderJobs() {
     sq.queued.length ? h("div", {}, h("div", { class: "muted" }, `送信待ち ${sq.queued.length}件。次の送信予定: ${fmtSec(sq.next_at)}${sq.last_sent_at ? `（前回の送信: ${fmtSec(sq.last_sent_at)}）` : ""}`),
       h("table", {}, sq.queued.map((q, i) => h("tr", {}, h("td", {}, `${i + 1}`), h("td", { style: "word-break:break-all" }, q.text), h("td", {}, q.auto ? "自動" : "承認済み"),
         h("td", {}, h("button", { class: "danger", onclick: async () => { await act(() => api("POST", "/api/sendq/cancel", { id: q.id }), "キューから外しました（承認待ちに戻しました）", "info"); renderJobs(); } }, "外す")))))) : h("div", { class: "muted" }, `送信待ちはありません${sq.last_sent_at ? `（前回の送信: ${fmtSec(sq.last_sent_at)}）` : ""}`));
+  const dAcct = h("select", {}, (status.accounts || []).map((a) => h("option", { value: a.id }, `@${a.username}`)));
+  const acctId = () => ((status.accounts || []).length > 1 ? dAcct.value : "");
   const diag = h("div", { class: "card" }, h("h3", {}, "取得の診断", tip("取りこぼしの調査用です。投稿のURL（またはID）を入れると、その投稿をXから読み、返信先・本文の@・取り込み状況・取得位置との関係から、「なぜ取り込まれないか」を表示します。読み取りの費用は、1回約$0.005〜0.01です。「取り込む」を押すと、通常の取り込みと同じ処理（ルールも動く）で、承認待ちか履歴に入れます。")),
+    (status.accounts || []).length > 1 ? h("div", { class: "row", style: "margin-bottom:8px" }, h("span", { class: "muted" }, "診断するアカウント"), dAcct, tip("診断する投稿が、どのアカウント宛てかを選びます。そのアカウントで、Xから投稿を読み、そのアカウントの反応として、取り込みます。")) : null,
     h("div", { class: "row" }, h("div", { class: "grow" }, h("input", { type: "text", id: "diag-input", placeholder: "https://x.com/…/status/… または 投稿のID" })),
       h("button", { onclick: async (e) => { e.target.disabled = true; await runDiag(false); e.target.disabled = false; } }, "診断する"),
       h("button", { title: "自分の投稿ごとに、Xが数える返信数・引用数と、取り込み済みの件数を並べます（約$0.001／投稿）", onclick: async (e) => {
         e.target.disabled = true;
-        const r = await act(() => api("POST", "/api/diagnose/posts"), null);
+        const r = await act(() => api("POST", "/api/diagnose/posts", { account_id: acctId() }), null);
         if (r) showPosts(r);
         e.target.disabled = false;
       } }, "自投稿の返信数を確認")),
@@ -282,7 +296,7 @@ async function renderJobs() {
   const runDiag = async (ingest) => {
     const v = $("#diag-input").value.trim();
     if (!v) return toast("投稿のURLかIDを入力してください", "warn");
-    const r = await act(() => api("POST", "/api/diagnose/tweet", { input: v, ingest }), null);
+    const r = await act(() => api("POST", "/api/diagnose/tweet", { input: v, ingest, account_id: acctId() }), null);
     if (r) showTweet(r);
   };
   const row = (k, v) => h("tr", {}, h("th", { style: "white-space:nowrap;text-align:left;vertical-align:top;padding-right:12px" }, k), h("td", { style: "word-break:break-all" }, v));
@@ -353,21 +367,23 @@ function secretField(name, label, tipText, secrets, onChange) {
 async function renderSettings() {
   const s = await api("GET", "/api/settings"), reload = async () => { await refreshStatus(); renderSettings(); };
   const params = new URLSearchParams(location.search);
-  if (params.get("x")) { toast({ ok: "Xと接続しました", denied: "Xでの認可が拒否されました", invalid: "認可の期限が切れました。もう一度お試しください", failed: "接続に失敗しました。ログを確認してください" }[params.get("x")] || "", { ok: "success", denied: "warn", invalid: "warn" }[params.get("x")] || "error"); history.replaceState(null, "", "/"); }
+  if (params.get("x")) { toast({ ok: "Xと接続しました", limit: "管理できるアカウントは、10個までです", denied: "Xでの認可が拒否されました", invalid: "認可の期限が切れました。もう一度お試しください", failed: "接続に失敗しました。ログを確認してください" }[params.get("x")] || "", { ok: "success", denied: "warn", invalid: "warn" }[params.get("x")] || "error"); history.replaceState(null, "", "/"); }
 
   // X接続
   const cid = h("input", { type: "text", value: s.x.client_id, autocomplete: "off" }); cid.value = s.x.client_id;
   const redir = h("input", { type: "text" }); redir.value = s.x.redirect_uri || `${location.origin}/api/x/callback`;
   const xcard = h("div", { class: "card" }, h("h3", {}, "X との接続", tip("XroniX専用のXアプリを使います。他のアプリとトークンを共有すると、互いのトークンが無効になります。")),
-    h("div", { class: "row" }, h("span", { class: "tag " + (status.x_connected ? "fan" : "caution") }, status.x_connected ? `接続中: @${status.username}` : "未接続"),
-      status.mode === "mock" ? h("span", { class: "muted" }, "モックモード（実際のXには接続しません）") : null),
+    status.mode === "mock" ? h("div", { class: "muted" }, "モックモード（実際のXには接続しません）") : null,
+    h("div", { class: "muted", style: "margin:6px 0" }, `管理するアカウント（${(status.accounts || []).length}／最大10）`, tip("複数のXアカウントを、1つの画面でまとめて管理できます。承認待ち・履歴には、全アカウントの反応が、アカウント名つきで並びます。アカウントの追加は、そのアカウントでXにログインした状態で、「アカウントを追加」を押してください（同じXのアプリ＝同じClient IDを使います）。")),
+    (status.accounts || []).length ? h("table", {}, (status.accounts || []).map((a) => h("tr", {},
+      h("td", {}, `@${a.username}`), h("td", { class: a.connected && !a.auth_error ? "ok" : "err" }, a.auth_error ? "再接続が必要" : a.connected ? "接続中" : "未接続"),
+      h("td", {}, h("button", { onclick: async () => { const r = await act(() => api("POST", "/api/x/test", { id: a.id })); if (r) toast(`接続OK: @${r.username}`); } }, "接続テスト")),
+      h("td", {}, h("button", { class: "danger", onclick: async () => { if (confirm(`@${a.username} の接続を解除しますか？（履歴は残ります）`)) { await act(() => api("POST", "/api/x/disconnect", { id: a.id }), "解除しました", "info"); reload(); } } }, "解除"))))) : h("div", { class: "empty" }, "アカウントが未接続です"),
     status.mode === "mock" ? null : h("div", {}, lbl("Client ID"), cid, lbl("コールバックURL", "Xの開発者コンソールに登録したものと完全に同じ値を入力してください。ローカルでは http://127.0.0.1:ポート/api/x/callback です。"), redir,
       h("div", { class: "row end", style: "margin:8px 0" }, h("button", { onclick: async () => { await act(() => api("PUT", "/api/settings/x", { client_id: cid.value, redirect_uri: redir.value }), "保存しました"); reload(); } }, "保存")),
       secretField("x_client_secret", "Client Secret", "画面には表示されません。保存済みの値は確認できず、上書きのみできます。", s.secrets, reload)),
     h("div", { class: "row end", style: "margin-top:10px" },
-      status.x_connected ? h("button", { onclick: async () => { const r = await act(() => api("POST", "/api/x/test")); if (r) toast(`接続OK: @${r.username}`); } }, "接続テスト") : null,
-      status.x_connected ? h("button", { class: "danger", onclick: async () => { if (confirm("接続を解除しますか？")) { await act(() => api("POST", "/api/x/disconnect"), "解除しました"); reload(); } } }, "接続を解除") : null,
-      h("button", { class: "primary", onclick: async () => { const r = await act(() => api("POST", "/api/x/connect")); if (!r) return; if (r.url) location.href = r.url; else { toast("接続しました"); reload(); } } }, status.x_connected ? "再接続" : "Xと接続")));
+      h("button", { class: "primary", onclick: async () => { const r = await act(() => api("POST", "/api/x/connect")); if (!r) return; if (r.url) location.href = r.url; else { toast(`接続しました${r.username ? `（@${r.username}）` : ""}`); reload(); } } }, (status.accounts || []).length ? "アカウントを追加（再接続も）" : "Xと接続")));
 
   // AI接続
   const prov = h("select", {}, [["bedrock", "Amazon Bedrock（既定）"], ["openai", "OpenAI"], ["rule", "AIを使わない（ルールのみ）"]].map(([v, t]) => h("option", { value: v, selected: v === s.ai.provider }, t)));
@@ -529,7 +545,10 @@ function ruleCard(rule, meta, reload) {
       if (v === "metric") { d.threshold = d.threshold || 100; d.categories = []; d.actions = d.actions.filter((a) => ["ignore", "notify", "queue_reply", "send_reply"].includes(a.type)); }
       draw();
     });
-    const when = [lbl("対象", "「反応」は、他の人の返信・引用・メンションに対して動きます。「自投稿の数値」は、自分の投稿のいいね数などが基準を超えたときに、1回だけ動きます。"), kind];
+    const accts = status.accounts || [];
+    const acctRow = accts.length > 1 ? [lbl("対象のアカウント（何も選ばないと、すべて）", "このルールを動かすアカウントです。何も選ばなければ、すべてのアカウントで動きます。アカウントごとに、違う対応をしたいときに、指定してください。"),
+      h("div", { class: "row" }, ...accts.map((a) => h("label", { class: "inline" }, h("input", { type: "checkbox", checked: (d.accounts || []).includes(a.id), onchange: (ev) => { d.accounts = ev.target.checked ? [...(d.accounts || []), a.id] : (d.accounts || []).filter((x) => x !== a.id); } }), `@${a.username}`)))] : [];
+    const when = [...acctRow, lbl("対象", "「反応」は、他の人の返信・引用・メンションに対して動きます。「自投稿の数値」は、自分の投稿のいいね数などが基準を超えたときに、1回だけ動きます。"), kind];
     if (!metric) {
       when.push(lbl("反応の種類", "自分の投稿への返信／自分の返信への返信（スレッドの続き）／自分の投稿の引用／その他のメンション。引用は、メンションに含まれるものだけを拾います。"),
         h("div", { class: "row" }, ...evs.filter((e) => !e.metric).map((e) => h("label", { class: "inline" }, h("input", { type: "checkbox", checked: d.events.includes(e.key), onchange: (ev) => { d.events = ev.target.checked ? [...d.events, e.key] : d.events.filter((x) => x !== e.key); } }), e.label))),
@@ -558,10 +577,12 @@ async function renderRules() {
   const ev = h("select", {}, meta.events.filter((e) => !e.metric).map((e) => h("option", { value: e.key }, e.label)));
   const cat = h("select", {}, meta.categories.map((c) => h("option", { value: c.key }, c.label)));
   const out = h("div", { class: "muted" });
+  const simAcct = h("select", {}, h("option", { value: "" }, "（指定しない）"), ...(status.accounts || []).map((a) => h("option", { value: a.id }, `@${a.username}`)));
   const intro = h("div", { class: "card" }, h("h3", {}, "ルール（反応ごとのアクション）", tip("反応の種類と分類に合ったルールを、上から順に探し、最初に合った1件だけを実行します。自投稿の数値のルールは、ルールごとに独立して動きます。何も合わなければ、人が確認する「承認待ち」に入ります。")),
     h("div", { class: "muted" }, "反応の種類（返信・引用など）ごとに、いいね、AIの返信案、通知などを設定します。"),
     h("div", { class: "row", style: "margin-top:10px" }, h("div", { class: "grow" }, lbl("確認: どのルールが動くか", "反応の種類と分類を選ぶと、動くルールを表示します（何も実行しません）。"), ev), h("div", { class: "grow" }, lbl("分類"), cat),
-      h("button", { style: "align-self:flex-end", onclick: async () => { const r = await act(() => api("POST", "/api/rules/simulate", { event: ev.value, category: cat.value })); if (r) out.textContent = r.rule ? `「${r.rule.name}」→ ${r.rule.actions.join(" → ")}` : "合うルールがありません（人が確認します）"; } }, "確認")),
+      (status.accounts || []).length > 1 ? h("div", { class: "grow" }, lbl("アカウント"), simAcct) : null,
+      h("button", { style: "align-self:flex-end", onclick: async () => { const r = await act(() => api("POST", "/api/rules/simulate", { event: ev.value, category: cat.value, account_id: simAcct.value })); if (r) out.textContent = r.rule ? `「${r.rule.name}」→ ${r.rule.actions.join(" → ")}` : "合うルールがありません（人が確認します）"; } }, "確認")),
     out,
     h("div", { class: "row end" }, h("button", { onclick: async () => { await act(() => api("POST", "/api/rules", { name: "新しいルール", enabled: false, events: ["reply_to_post"], categories: [], actions: [{ type: "ignore" }] }), "追加しました"); reload(); } }, "＋ ルールを追加")));
   view.replaceChildren(intro, ...items.map((r) => ruleCard(r, meta, reload)));

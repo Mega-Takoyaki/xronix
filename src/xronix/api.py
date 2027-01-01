@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from . import stats as stats_mod
 from .ai import AIError
+from .accounts import MAX_ACCOUNTS, STATE_BASES, AccountError
 from .app import App
 from .classify import CATEGORIES, LABELS
 from .events import ALL_EVENTS, LABELS as EVENT_LABELS, is_metric
@@ -40,6 +41,7 @@ class Api:
             ("PUT", r"/api/settings/(?P<section>\w+)", self.put_settings),
             ("PUT", r"/api/secrets/(?P<name>\w+)", self.put_secret),
             ("DELETE", r"/api/secrets/(?P<name>\w+)", self.delete_secret),
+            ("GET", r"/api/accounts", self.list_accounts),
             ("POST", r"/api/x/connect", self.x_connect),
             ("GET", r"/api/x/callback", self.x_callback),
             ("POST", r"/api/x/disconnect", self.x_disconnect),
@@ -105,6 +107,8 @@ class Api:
                 return _err(str(e), 409)
             except AuthRequired as e:
                 return _err(str(e), 400)
+            except AccountError as e:
+                return _err(str(e), 400)
             except (XError, AIError, NotifyError) as e:
                 return _err(str(e), 502)
         return _err("見つかりません", 405 if path_matched else 404)
@@ -117,9 +121,10 @@ class Api:
         return _ok({
             "mode": a.x.mode,
             "kill_switch": safety["kill_switch"],
-            "x_connected": a.tokens.connected() and bool(a.settings.get("x")["user_id"]),
+            "x_connected": any(x["connected"] for x in self._accounts()),
             "username": a.settings.get("x")["username"],
-            "auth_error": (a.repo.get("state", "token") or {}).get("auth_error", ""),
+            "accounts": self._accounts(),
+            "auth_error": next((x["auth_error"] for x in self._accounts() if x["auth_error"]), ""),
             "pending": sum(1 for m in mentions if m["state"] in ("pending", "review")),
             "unknown": sum(1 for m in mentions if m["state"] == "unknown"),
             "sent_today": a.sender.sent_today(), "daily_limit": safety["daily_limit"],
@@ -161,11 +166,13 @@ class Api:
     def x_connect(self, q, b) -> Result:
         a = self.app
         if a.mock:
-            a.tokens.save_tokens(a.x.exchange_code())
-            me = a.x.me("mock")
-            a.settings.set_internal("x", user_id=me["id"], username=me["username"], connected_at=iso(a.now()))
-            a.logger.info("x", "モックで接続しました")
-            return _ok({"mock": True})
+            a.x.connect_as = str(b.get("mock_id") or 9999 - len(a.accounts.list()))  # 追加するたびに、別のモックのアカウント
+            data = a.x.exchange_code()
+            me = a.x.me(data["access_token"])
+            a.accounts.upsert(me["id"], me["username"], iso(a.now()))
+            a.tokens.save_tokens(data, me["id"])
+            a.logger.info("x", f"モックで接続しました（@{me['username']}）")
+            return _ok({"mock": True, "username": me["username"]})
         cfg = a.settings.get("x")
         if not cfg["client_id"] or not a.secrets.get("x_client_secret"):
             return _err("先にClient IDとClient Secretを保存してください")
@@ -188,24 +195,43 @@ class Api:
         cfg = a.settings.get("x")
         try:
             data = a.x.exchange_code(cfg["client_id"], a.secrets.get("x_client_secret") or "", q.get("code", ""), cfg["redirect_uri"], st["verifier"])
-            a.tokens.save_tokens(data)
-            me = a.x.me(data["access_token"])
+            me = a.x.me(data["access_token"])  # どのアカウントか、Xに確かめてから、そのアカウントの名前で保存する
+            a.accounts.upsert(me["id"], me["username"], iso(a.now()))
+            a.tokens.save_tokens(data, me["id"])
+        except AccountError as e:
+            a.logger.error("x", f"接続できませんでした: {e}")
+            return 302, {}, {"Location": back + "limit"}
         except (XError, ValueError, KeyError) as e:
             a.logger.error("x", f"接続に失敗しました: {e}")
             return 302, {}, {"Location": back + "failed"}
-        a.settings.set_internal("x", user_id=me["id"], username=me["username"], connected_at=iso(a.now()))
         a.logger.info("x", f"@{me['username']} と接続しました")
         return 302, {}, {"Location": back + "ok"}
 
+    def _accounts(self) -> list[dict]:
+        a = self.app
+        return [{"id": x["id"], "username": x["username"], "connected_at": x.get("connected_at", ""), "connected": a.tokens.connected(x["id"]),
+                 "auth_error": a.tokens.auth_error(x["id"])} for x in a.accounts.list()]
+
+    def list_accounts(self, q, b) -> Result:
+        return _ok({"items": self._accounts(), "max": MAX_ACCOUNTS})
+
     def x_disconnect(self, q, b) -> Result:
-        self.app.tokens.clear()
-        self.app.settings.set_internal("x", user_id="", username="", connected_at="")
-        self.app.logger.info("x", "Xとの接続を解除しました")
+        """アカウントの接続を解除する（IDを指定しなければ、1つ目）。トークンと取得位置を消す。反応・履歴は、残す。"""
+        a = self.app
+        acct = a.accounts.resolve(str(b.get("id", "")))
+        if not acct:
+            a.tokens.clear()
+            return _ok()
+        a.tokens.clear(acct["id"])
+        for base in STATE_BASES:
+            a.repo.delete("state", a.accounts.key(base, acct))
+        a.accounts.remove(acct["id"])
+        a.logger.info("x", f"@{acct['username']} の接続を解除しました")
         return _ok()
 
     def x_test(self, q, b) -> Result:
         a = self.app
-        me = a.x.me(a.tokens.get_access_token())
+        me = a.x.me(a.tokens.get_access_token(str(b.get("id", ""))))
         return _ok({"username": me["username"], "id": me["id"]})
 
     def ai_test(self, q, b) -> Result:
@@ -242,14 +268,14 @@ class Api:
         self.app.rules.move(id, str(b.get("direction", "")))
         return _ok()
 
-    def simulate_rule(self, q, b) -> Result:
+    def simulate_rule(self, q, b) -> Result:  # 対象のアカウントを指定（account_id）すると、そのアカウントで動くルールを探す
         """設定の確認用。反応の種類と分類を指定すると、どのルールが働くかを返す（何も実行しない）。"""
         kind, cat = b.get("event"), b.get("category", "other")
         if kind not in ALL_EVENTS or is_metric(kind):
             return _err("返信・引用・メンションの種類を指定してください")
         if cat not in CATEGORIES:
             return _err("分類の指定が不正です")
-        r = self.app.rules.match(kind, cat)
+        r = self.app.rules.match(kind, cat, str(b.get("account_id", "")))
         return _ok({"rule": None if not r else {"id": r["id"], "name": r["name"], "actions": [ACTION_LABELS[a["type"]] for a in r["actions"]]}})
 
     def notify_test(self, q, b) -> Result:
@@ -285,11 +311,19 @@ class Api:
         else:
             rows = [m for m in rows if m["state"] not in ("pending", "review")]
         blocked = {x["id"] for x in self.app.repo.list("blocklist")}
+        names = self.app.accounts.usernames()
+        primary = self.app.accounts.primary()
+        want = q.get("account", "")
+        for m in rows:  # 以前のデータ（アカウントの記録が無い）は、1つ目のアカウントのもの
+            m["account_id"] = m.get("account_id") or (primary["id"] if primary else "")
+        if want:
+            rows = [m for m in rows if m["account_id"] == want]
         rows.sort(key=lambda m: m["fetched_at"], reverse=True)
         for m in rows[:200]:
             m["label"] = LABELS.get(m["category"], m["category"])
             m["kind_label"] = EVENT_LABELS.get(m.get("kind", ""), "")
             m["author_blocked"] = m["author_id"] in blocked
+            m["account_username"] = names.get(m["account_id"], m.get("account_username", ""))
         return _ok({"items": rows[:200]})
 
     def reply(self, q, b, id) -> Result:
@@ -427,11 +461,11 @@ class Api:
 
     def diagnose_tweet(self, q, b) -> Result:
         from .diagnose import Diagnose
-        return _ok(Diagnose(self.app).tweet(str(b.get("input", "")), ingest=bool(b.get("ingest"))))
+        return _ok(Diagnose(self.app).tweet(str(b.get("input", "")), ingest=bool(b.get("ingest")), account_id=str(b.get("account_id", ""))))
 
     def diagnose_posts(self, q, b) -> Result:
         from .diagnose import Diagnose
-        return _ok(Diagnose(self.app).posts())
+        return _ok(Diagnose(self.app).posts(str(b.get("account_id", ""))))
 
     def reset_cursor(self, q, b) -> Result:
         """取得位置を消し、次の実行を「初回」として扱う。履歴・統計・取り込み済みの反応は消さない。"""
@@ -440,10 +474,14 @@ class Api:
             raise ValidationError("方式は「現在地点から」「過去分も取り込む」から選んでください")
         a = self.app
         a.settings.update("job", {"initial_mode": mode})
-        a.repo.delete("state", "cursor")
-        a.repo.delete("state", "reply_cursor")
-        a.repo.delete("state", "quote_counts")
-        a.repo.delete("state", "reply_counts")
+        targets = [a.accounts.get(str(b["account_id"]))] if b.get("account_id") else a.accounts.list()  # アカウントを指定しなければ、全アカウント
+        for acct in targets:
+            if acct:
+                for base in ("cursor", "reply_cursor", "quote_counts", "reply_counts"):
+                    a.repo.delete("state", a.accounts.key(base, acct))
+        if not a.accounts.list():
+            for base in ("cursor", "reply_cursor", "quote_counts", "reply_counts"):
+                a.repo.delete("state", base)
         a.logger.warn("job", "取得位置をリセットしました（" + ("現在地点から始める" if mode == "from_now" else "過去分も取り込む") + "）")
         return _ok({"mode": mode})
 

@@ -14,6 +14,7 @@ from .rules import Rules
 from .sender import Sender
 from .settings import Settings
 from .templates import Templates
+from .accounts import Accounts
 from .sendqueue import SendQueue
 from .telegram_bot import TelegramBot
 from .tokens import TokenManager
@@ -38,6 +39,7 @@ class App:
     engine: ActionEngine
     sendq: SendQueue
     telegram: TelegramBot
+    accounts: Accounts
     now: object = utcnow
 
     @property
@@ -55,7 +57,8 @@ def build(repo, secrets, x, http: Http | None = None, now=utcnow, sleep=None, sc
     rules = Rules(repo, now)
     rules.seed_if_empty()
     kw = {"sleep": sleep} if sleep else {}
-    tokens = TokenManager(repo, secrets, settings, x, logger, now, **kw)
+    accounts = Accounts(repo, settings)
+    tokens = TokenManager(repo, secrets, settings, x, logger, now, accounts=accounts, **kw)
     ai = AIService(settings, secrets, http, logger, allow_external=allow_external_ai, bedrock_factory=bedrock_factory,
                    control_factory=control_factory, repo=repo, now=now)
     notifier = Notifier(settings, secrets, http, logger)
@@ -63,10 +66,10 @@ def build(repo, secrets, x, http: Http | None = None, now=utcnow, sleep=None, sc
     from .scheduler import NullScheduler
     scheduler = scheduler or NullScheduler()
     sendq = SendQueue(repo, settings, sender, scheduler, logger, now, rng)
-    engine = ActionEngine(repo, settings, x, tokens, ai, templates, notifier, sender, logger, now, sendq=sendq)
+    engine = ActionEngine(repo, settings, x, tokens, ai, templates, notifier, sender, logger, now, sendq=sendq, accounts=accounts)
     telegram = TelegramBot(repo, settings, secrets, notifier, logger, now)
-    jobs = JobRunner(repo, settings, tokens, x, ai, templates, notifier, logger, now, scheduler=scheduler, rng=rng, rules=rules, engine=engine, telegram=telegram)
-    app = App(repo, secrets, settings, x, http, logger, templates, tokens, ai, notifier, jobs, sender, rules, engine, sendq, telegram, now)
+    jobs = JobRunner(repo, settings, tokens, x, ai, templates, notifier, logger, now, scheduler=scheduler, rng=rng, rules=rules, engine=engine, telegram=telegram, accounts=accounts)
+    app = App(repo, secrets, settings, x, http, logger, templates, tokens, ai, notifier, jobs, sender, rules, engine, sendq, telegram, accounts, now)
     telegram.attach(app)
     return app
 
