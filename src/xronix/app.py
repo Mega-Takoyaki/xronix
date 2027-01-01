@@ -62,10 +62,10 @@ def build(repo, secrets, x, http: Http | None = None, now=utcnow, sleep=None, sc
     ai = AIService(settings, secrets, http, logger, allow_external=allow_external_ai, bedrock_factory=bedrock_factory,
                    control_factory=control_factory, repo=repo, now=now)
     notifier = Notifier(settings, secrets, http, logger)
-    sender = Sender(repo, settings, tokens, x, templates, logger, now)
+    sender = Sender(repo, settings, tokens, x, templates, logger, now, accounts=accounts)
     from .scheduler import NullScheduler
     scheduler = scheduler or NullScheduler()
-    sendq = SendQueue(repo, settings, sender, scheduler, logger, now, rng)
+    sendq = SendQueue(repo, settings, sender, scheduler, logger, now, rng, accounts=accounts)
     engine = ActionEngine(repo, settings, x, tokens, ai, templates, notifier, sender, logger, now, sendq=sendq, accounts=accounts)
     telegram = TelegramBot(repo, settings, secrets, notifier, logger, now)
     jobs = JobRunner(repo, settings, tokens, x, ai, templates, notifier, logger, now, scheduler=scheduler, rng=rng, rules=rules, engine=engine, telegram=telegram, accounts=accounts)
