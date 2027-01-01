@@ -9,7 +9,7 @@ from .common import JST, jst_date, parse_iso, utcnow
 COST_REPLY = 0.015  # 返信の料金区分は未確認。投稿作成と同額と仮置き
 
 
-def build(repo, now=utcnow, days: int = 14) -> dict:
+def build(repo, now=utcnow, days: int = 14, accounts: list[dict] | None = None) -> dict:
     mentions = repo.list("mentions")
     runs = repo.list("runs", limit=200, reverse=True)
     today = now().astimezone(JST).date()
@@ -34,7 +34,17 @@ def build(repo, now=utcnow, days: int = 14) -> dict:
     sent_month = sum(1 for m in mentions if m["state"] == "sent" and m.get("sent_at") and jst_date(parse_iso(m["sent_at"])).startswith(month))
     ok = sum(1 for r in runs if r["status"] == "ok")
     templates = sorted(repo.list("templates"), key=lambda t: -t["use_count"])[:5]
+    by_account = []
+    if accounts and len(accounts) > 1:  # 複数のアカウントを管理しているときだけ、アカウント別の内訳
+        first = accounts[0]["id"]
+        for a in accounts:
+            mine = [m for m in mentions if (m.get("account_id") or first) == a["id"]]
+            ms = [m for m in mine if m["state"] == "sent" and m.get("sent_at") and jst_date(parse_iso(m["sent_at"])).startswith(month)]
+            by_account.append({"id": a["id"], "username": a["username"], "received": len(mine), "sent_month": len(ms),
+                               "pending": sum(1 for m in mine if m["state"] in ("pending", "review", "send_queued")),
+                               "est_cost_usd": round(len(ms) * COST_REPLY, 3)})
     return {
+        "by_account": by_account,
         "days": labels,
         "received": [received[d] for d in labels],
         "sent": [sent[d] for d in labels],

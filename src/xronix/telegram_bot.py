@@ -79,6 +79,10 @@ class TelegramBot:
         kind = EVENT_LABELS.get(m.get("kind", ""), "反応")
         cat = CATEGORY_LABELS.get(m.get("category", ""), "")
         head = ("【承認待ち】" if not status else "【処理済み】") + kind + (f"（{cat}）" if cat and not m.get("metric") else "")
+        accts = self.app.accounts.list() if getattr(self, "app", None) and self.app.accounts else []
+        if len(accts) > 1:  # 複数のアカウントを管理しているときは、どのアカウントの反応か分かるようにする
+            name = self.app.accounts.usernames().get(m.get("account_id") or accts[0]["id"], m.get("account_username", ""))
+            head += f"\nアカウント: @{name}"
         who = f"\nユーザーID: {m.get('author_id')}" if m.get("author_id") and not m.get("metric") else ""
         if m.get("metric"):
             mt = m["metric"]
