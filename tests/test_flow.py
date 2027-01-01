@@ -124,7 +124,7 @@ def test_send_success_updates_state_counter_template(app):
     m = app.repo.get("mentions", mid)
     out = app.sender.send(mid, m["draft_text"])
     assert out["state"] == "sent" and out["sent_tweet_id"].startswith("mock-")
-    assert app.x.sent == [{"text": m["draft_text"], "in_reply_to": mid}]
+    assert app.x.sent == [{"text": m["draft_text"], "in_reply_to": mid, "account": "9999"}]
     assert app.sender.sent_today() == 1
     assert app.repo.get("templates", m["draft_template_id"])["use_count"] == 1
     with pytest.raises(SendRefused):                      # 二重送信は不可
@@ -323,7 +323,7 @@ def test_verbose_logs_explain_each_step(app):
     r = run(app)
     msgs = [l["message"] for l in app.repo.list("logs") if l["level"] == "debug" and l["extra"].get("run_id") == r["id"]]
     text = "\n".join(msgs)
-    for needle in ("開始:", "メンション一覧: 1件を取得", "返信の検索（to:@", "取り込み:", "取得元=メンション一覧", "取得元=返信の検索", "終了:"):
+    for needle in ("開始（@", "）: 1件を取得", "返信の検索（to:@", "取り込み:", "取得元=メンション一覧", "取得元=返信の検索", "終了:"):
         assert needle in text, needle
     assert "可愛い投稿ありがとう" not in text  # 本文は記録しない
     assert all(m["source"] for m in mentions(app))

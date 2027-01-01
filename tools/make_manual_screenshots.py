@@ -10,7 +10,13 @@ from playwright.sync_api import sync_playwright
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "web/manual-img"
 URL = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8787/"
-CHROME = os.environ.get("XRONIX_CHROME", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome")
+def _find_chrome() -> str:
+    import glob
+    found = sorted(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome"))
+    return found[-1] if found else "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+
+
+CHROME = os.environ.get("XRONIX_CHROME") or _find_chrome()
 
 BADGE_JS = """
 (items) => {

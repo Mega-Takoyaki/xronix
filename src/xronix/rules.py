@@ -67,7 +67,8 @@ def _norm_action(a: dict, metric: bool) -> dict:
 
 def validate_rule(data: dict, partial_of: dict | None = None) -> dict:
     cur = dict(partial_of or {"enabled": True, "categories": [], "threshold": 100, "events": [], "actions": [], "name": ""})
-    cur.update({k: v for k, v in data.items() if k in ("name", "enabled", "events", "categories", "threshold", "actions")})
+    cur.setdefault("accounts", [])
+    cur.update({k: v for k, v in data.items() if k in ("name", "enabled", "events", "categories", "threshold", "actions", "accounts")})
     name = str(cur["name"]).strip()
     if not name or len(name) > 60:
         raise ValidationError("ルール名は1〜60文字で入力してください")
@@ -94,7 +95,10 @@ def validate_rule(data: dict, partial_of: dict | None = None) -> dict:
     norm = [_norm_action(a, is_m) for a in actions]
     if sum(1 for a in norm if a["type"] in REPLY_ACTIONS) > 1:
         raise ValidationError("返信のアクションは、1つのルールに1つまでです")
-    return {"name": name, "enabled": bool(cur["enabled"]), "events": events, "categories": cats,
+    accts = cur["accounts"]
+    if not isinstance(accts, list) or any(not isinstance(x, str) or not x.isdigit() for x in accts) or len(accts) > 10:
+        raise ValidationError("対象のアカウントの指定が不正です")
+    return {"name": name, "enabled": bool(cur["enabled"]), "events": events, "categories": cats, "accounts": sorted(set(accts)),
             "threshold": cur["threshold"] if is_m else 0, "actions": norm}
 
 
@@ -144,7 +148,7 @@ class Rules:
         cur = self.get(id)
         if not cur:
             return None
-        v = validate_rule(data, partial_of={k: cur[k] for k in ("name", "enabled", "events", "categories", "threshold", "actions")})
+        v = validate_rule(data, partial_of={**{k: cur[k] for k in ("name", "enabled", "events", "categories", "threshold", "actions")}, "accounts": cur.get("accounts", [])})
         return self.repo.update_if("rules", id, v)
 
     def delete(self, id: str) -> None:
@@ -160,16 +164,22 @@ class Rules:
         for n, r in enumerate(rules):  # 並べ直して、順序を振り直す
             self.repo.update_if("rules", r["id"], {"order": n})
 
-    def match(self, kind: str, category: str) -> dict | None:
+    @staticmethod
+    def applies(rule: dict, account_id: str = "") -> bool:
+        """ルールの対象アカウント。空なら、全アカウント。アカウントを指定しない（空）ときは、絞り込まない。"""
+        accts = rule.get("accounts") or []
+        return not accts or not account_id or account_id in accts
+
+    def match(self, kind: str, category: str, account_id: str = "") -> dict | None:
         """反応のルール: 上から見て、最初に合致した1件。"""
         for r in self.list():
-            if r["enabled"] and kind in r["events"] and (not r["categories"] or category in r["categories"]):
+            if r["enabled"] and self.applies(r, account_id) and kind in r["events"] and (not r["categories"] or category in r["categories"]):
                 return r
         return None
 
-    def reaction_rules(self, *events: str) -> list[dict]:
+    def reaction_rules(self, *events: str, account_id: str = "") -> list[dict]:
         """有効なルールのうち、指定した反応の種類を対象にするもの。"""
-        return [r for r in self.list() if r["enabled"] and any(e in r["events"] for e in events)]
+        return [r for r in self.list() if r["enabled"] and self.applies(r, account_id) and any(e in r["events"] for e in events)]
 
-    def metric_rules(self) -> list[dict]:
-        return [r for r in self.list() if r["enabled"] and r["events"] and is_metric(r["events"][0])]
+    def metric_rules(self, account_id: str = "") -> list[dict]:
+        return [r for r in self.list() if r["enabled"] and self.applies(r, account_id) and r["events"] and is_metric(r["events"][0])]

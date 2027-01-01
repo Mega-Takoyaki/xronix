@@ -36,21 +36,21 @@ class Diagnose:
     def __init__(self, app):
         self.app = app
 
-    def _ready(self):
-        xcfg = self.app.settings.get("x")
-        if not xcfg["user_id"]:
+    def _ready(self, account_id: str = ""):
+        acct = self.app.accounts.resolve(account_id)
+        if not acct:
             raise XError("Xに接続されていません")
-        return xcfg, self.app.tokens.get_access_token()
+        return {"user_id": acct["id"], "username": acct["username"]}, self.app.tokens.get_access_token(acct["id"]), acct
 
-    def tweet(self, text: str, ingest: bool = False) -> dict:
+    def tweet(self, text: str, ingest: bool = False, account_id: str = "") -> dict:
         tid = parse_tweet_id(text)
-        xcfg, token = self._ready()
+        xcfg, token, acct = self._ready(account_id)
         a = self.app
         my_id, username = xcfg["user_id"], (xcfg.get("username") or "")
         res = a.x.tweets(token, [tid])
         reads = res["reads"]
         out: dict = {"id": tid, "posted_at": _jst(snowflake_time(tid)), "found": bool(res["tweets"]), "verdict": [], "reads": reads}
-        cursor = (a.repo.get("state", "cursor") or {}).get("since_id") or ""
+        cursor = (a.repo.get("state", a.accounts.key("cursor", acct)) or {}).get("since_id") or ""
         out["mentions_cursor"] = {"id": cursor, "at": _jst(snowflake_time(cursor)) if cursor.isdigit() and int(cursor) > 0 else ""}
         old = a.repo.get("mentions", tid)
         if not res["tweets"]:
@@ -110,7 +110,7 @@ class Diagnose:
         if not out["own_post"] and not old:
             cost += self._probe(out, token, tw, my_id, username, tid)
         if ingest and not old and not out["own_post"]:
-            item = a.jobs.ingest_manual(tw)
+            item = a.jobs.ingest_manual(tw, acct["id"])
             out["ingest_result"] = {"state": item.get("state") if item else "", "rule": (item or {}).get("rule_name", "")}
             v.append("手動で取り込みました。承認待ちか履歴に入っています。")
         self._done(out, reads, cost)
@@ -150,14 +150,14 @@ class Diagnose:
             v.append("検索の確認: 検索がエラーになりました。下の表のエラーを確認してください。")
         return cost
 
-    def posts(self) -> dict:
+    def posts(self, account_id: str = "") -> dict:
         """自分の投稿ごとの、Xが数える返信数・引用数と、取り込み済みの件数。差があれば、取りこぼしの目安。"""
-        xcfg, token = self._ready()
+        xcfg, token, acct = self._ready(account_id)
         a = self.app
         cfg = a.settings.get("job")
         start = (a.now() - timedelta(days=cfg["metrics_window_days"])).strftime("%Y-%m-%dT%H:%M:%SZ")
         res = a.x.own_posts(token, xcfg["user_id"], start, cfg["metrics_max_posts"])
-        items = a.repo.list("mentions")
+        items = [m for m in a.repo.list("mentions") if (m.get("account_id") or "") in ("", acct["id"])]
         rows = []
         for p in res["tweets"]:
             m = p.get("public_metrics", {})

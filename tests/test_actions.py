@@ -362,7 +362,7 @@ def test_metric_reply_goes_to_own_post(app):
     app.jobs.run("manual")
     m = mentions(app)[0]
     app.sender.send(m["id"], "みなさん、ありがとうございます！")
-    assert app.x.sent == [{"text": "みなさん、ありがとうございます！", "in_reply_to": post["id"]}]   # 自投稿へのスレッド（追加コメント）
+    assert app.x.sent == [{"text": "みなさん、ありがとうございます！", "in_reply_to": post["id"], "account": "9999"}]   # 自投稿へのスレッド（追加コメント）
 
 
 def test_metric_send_reply_is_guarded_like_others(app):

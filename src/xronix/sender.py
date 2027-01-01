@@ -54,7 +54,7 @@ class Sender:
             self._set(mention_id, m["state"])
             raise SendRefused(f"1日の送信上限（{safety['daily_limit']}件）に達しています")
         try:
-            token = self.tokens.get_access_token()
+            token = self.tokens.get_access_token(m.get("account_id", ""))  # 反応が届いたアカウントで、返信する
         except Exception as e:  # noqa: BLE001  トークン取得の失敗は未投稿が確実
             self._fail(mention_id, e, definite=True)
             raise
