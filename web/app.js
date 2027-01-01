@@ -184,20 +184,39 @@ async function renderQueue(queue) {
 }
 
 // ---------- 定型文 ----------
+function accountLimitsCard(accts, reload) {
+  const fields = [["daily_limit", "1日の送信"], ["auto_daily_limit", "1日の自動送信"], ["like_daily_limit", "1日のいいね"], ["interval_seconds", "送信の最小間隔（秒）"]];
+  const rows = accts.map((a) => {
+    const inputs = fields.map(([k]) => { const el = h("input", { type: "number", min: 0, max: k === "interval_seconds" ? 3600 : 100, style: "width:90px" }); el.value = (a.limits || {})[k] || 0; return el; });
+    return h("tr", {}, h("td", {}, `@${a.username}`), ...inputs.map((el) => h("td", {}, el)), h("td", { class: "muted" }, `今日 ${a.sent_today}件`),
+      h("td", {}, h("button", { onclick: async () => {
+        const body = Object.fromEntries(fields.map(([k], i) => [k, Number(inputs[i].value)]));
+        if (await act(() => api("PUT", `/api/accounts/${a.id}`, body), "保存しました")) reload();
+      } }, "保存")));
+  });
+  return h("div", { class: "card", style: "background:var(--bg);margin:8px 0" },
+    h("div", { class: "muted" }, "アカウントごとの上限", tip("アカウントごとに、1日の送信・自動送信・いいねの上限と、送信の最小間隔を決めます。0は、アカウントの上限なしです。安全装置の全体の上限は、これとは別に、全アカウントの合計に、常に効きます。")),
+    h("div", { style: "overflow-x:auto" }, h("table", {}, h("tr", {}, h("th", {}, "アカウント"), ...fields.map(([, t]) => h("th", {}, t)), h("th", {}, ""), h("th", {}, "")), ...rows)));
+}
+
 async function renderTemplates() {
   const { items, categories } = await api("GET", "/api/templates");
   const catLabel = Object.fromEntries(categories.map((c) => [c.key, c.label]));
   const newText = h("textarea", { placeholder: "新しい定型文" });
   const newCat = h("select", {}, categories.map((c) => h("option", { value: c.key }, c.label)));
-  const form = h("div", { class: "card" }, h("h3", {}, "定型文を追加", tip("分類ごとに、最近選ばれていないものから順に返信案へ使います。複数用意すると、同じ文面が続きません。")),
-    h("div", { class: "row" }, newCat), newText,
+  const accts = status.accounts || [];
+  const acctOpts = () => [h("option", { value: "" }, "すべてのアカウント（共通）"), ...accts.map((a) => h("option", { value: a.id }, `@${a.username} 専用`))];
+  const newAcct = h("select", {}, acctOpts());
+  const form = h("div", { class: "card" }, h("h3", {}, "定型文を追加", tip("分類ごとに、最近選ばれていないものから順に返信案へ使います。複数用意すると、同じ文面が続きません。アカウント専用の定型文があれば、そのアカウントでは、専用のものを優先して使います（無ければ、共通のもの）。")),
+    h("div", { class: "row" }, newCat, accts.length > 1 ? newAcct : null), newText,
     h("div", { class: "row end" }, h("button", { class: "primary", onclick: async () => {
-      if (await act(() => api("POST", "/api/templates", { category: newCat.value, text: newText.value }), "追加しました")) renderTemplates();
+      if (await act(() => api("POST", "/api/templates", { category: newCat.value, text: newText.value, account_id: accts.length > 1 ? newAcct.value : "" }), "追加しました")) renderTemplates();
     } }, "追加")));
   const rows = items.map((t) => {
     const ta = h("textarea", {}, t.text); ta.value = t.text;
     return h("div", { class: "card" },
       h("div", { class: "row" }, h("span", { class: `tag ${t.category}` }, catLabel[t.category]),
+        accts.length > 1 ? (() => { const s = h("select", { onchange: async (e) => { await act(() => api("PUT", `/api/templates/${t.id}`, { account_id: e.target.value }), "保存しました"); } }, acctOpts()); s.value = t.account_id || ""; return s; })() : null,
         h("span", { class: "muted grow" }, `送信 ${t.use_count}回 ・ 最終使用 ${fmt(t.last_used_at)}`),
         h("label", { class: "inline" }, h("input", { type: "checkbox", checked: t.enabled, onchange: async (e) => { await act(() => api("PUT", `/api/templates/${t.id}`, { enabled: e.target.checked })); } }), "有効")),
       ta, h("div", { class: "row end" },
@@ -379,6 +398,7 @@ async function renderSettings() {
       h("td", {}, `@${a.username}`), h("td", { class: a.connected && !a.auth_error ? "ok" : "err" }, a.auth_error ? "再接続が必要" : a.connected ? "接続中" : "未接続"),
       h("td", {}, h("button", { onclick: async () => { const r = await act(() => api("POST", "/api/x/test", { id: a.id })); if (r) toast(`接続OK: @${r.username}`); } }, "接続テスト")),
       h("td", {}, h("button", { class: "danger", onclick: async () => { if (confirm(`@${a.username} の接続を解除しますか？（履歴は残ります）`)) { await act(() => api("POST", "/api/x/disconnect", { id: a.id }), "解除しました", "info"); reload(); } } }, "解除"))))) : h("div", { class: "empty" }, "アカウントが未接続です"),
+    (status.accounts || []).length ? accountLimitsCard(status.accounts, reload) : null,
     status.mode === "mock" ? null : h("div", {}, lbl("Client ID"), cid, lbl("コールバックURL", "Xの開発者コンソールに登録したものと完全に同じ値を入力してください。ローカルでは http://127.0.0.1:ポート/api/x/callback です。"), redir,
       h("div", { class: "row end", style: "margin:8px 0" }, h("button", { onclick: async () => { await act(() => api("PUT", "/api/settings/x", { client_id: cid.value, redirect_uri: redir.value }), "保存しました"); reload(); } }, "保存")),
       secretField("x_client_secret", "Client Secret", "画面には表示されません。保存済みの値は確認できず、上書きのみできます。", s.secrets, reload)),

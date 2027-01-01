@@ -75,6 +75,31 @@ class Accounts:
         self._save(rest)
         return gone
 
+    # --- アカウントごとの設定（0は、アカウントの上限なし。全体の上限は、常に効く） ---
+    LIMIT_KEYS = (("daily_limit", "1日の送信上限"), ("auto_daily_limit", "1日の自動送信の上限"), ("like_daily_limit", "1日のいいね上限"),
+                  ("interval_seconds", "送信の最小間隔（秒）"))
+
+    def limit(self, account_id: str, key: str) -> int:
+        a = self.resolve(account_id)
+        return int((a or {}).get("limits", {}).get(key, 0) or 0)
+
+    def update_limits(self, account_id: str, data: dict) -> dict | None:
+        items = self.list()
+        acct = next((a for a in items if a["id"] == account_id), None)
+        if acct is None:
+            return None
+        cur = dict(acct.get("limits") or {})
+        for k, label in self.LIMIT_KEYS:
+            if k in data:
+                v = data[k]
+                hi = 3600 if k == "interval_seconds" else 100
+                if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= hi:
+                    raise AccountError(f"{label}は、0〜{hi}で指定してください（0は、アカウントの上限なし）")
+                cur[k] = v
+        acct["limits"] = cur
+        self._save(items)
+        return acct
+
     # --- 保存名（従来の名前か、IDつきの名前か） ---
     @staticmethod
     def _suffix(acct: dict | None) -> str:

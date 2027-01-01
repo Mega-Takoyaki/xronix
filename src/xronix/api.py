@@ -42,6 +42,7 @@ class Api:
             ("PUT", r"/api/secrets/(?P<name>\w+)", self.put_secret),
             ("DELETE", r"/api/secrets/(?P<name>\w+)", self.delete_secret),
             ("GET", r"/api/accounts", self.list_accounts),
+            ("PUT", r"/api/accounts/(?P<id>\d+)", self.update_account),
             ("POST", r"/api/x/connect", self.x_connect),
             ("GET", r"/api/x/callback", self.x_callback),
             ("POST", r"/api/x/disconnect", self.x_disconnect),
@@ -209,8 +210,14 @@ class Api:
 
     def _accounts(self) -> list[dict]:
         a = self.app
+        sent = a.sender.sent_today_by_account()
         return [{"id": x["id"], "username": x["username"], "connected_at": x.get("connected_at", ""), "connected": a.tokens.connected(x["id"]),
-                 "auth_error": a.tokens.auth_error(x["id"])} for x in a.accounts.list()]
+                 "auth_error": a.tokens.auth_error(x["id"]), "limits": x.get("limits", {}), "sent_today": sent.get(x["id"], 0)} for x in a.accounts.list()]
+
+    def update_account(self, q, b, id) -> Result:
+        """アカウントごとの上限（0は、アカウントの上限なし。全体の上限は、常に効く）。"""
+        acct = self.app.accounts.update_limits(id, b)
+        return _ok(acct) if acct else _err("見つかりません", 404)
 
     def list_accounts(self, q, b) -> Result:
         return _ok({"items": self._accounts(), "max": MAX_ACCOUNTS})
@@ -377,7 +384,7 @@ class Api:
         if not m or m["state"] not in ("pending", "review", "failed"):
             return _err("この状態では差し替えできません", 409)
         cat = b.get("category") if b.get("category") in CATEGORIES else m["category"]
-        t = self.app.templates.pick(cat, exclude_id=m["draft_template_id"])
+        t = self.app.templates.pick(cat, exclude_id=m["draft_template_id"], account_id=m.get("account_id", ""))
         if not t:
             return _err("このカテゴリの有効な定型文がありません")
         new = self.app.repo.update_if("mentions", id, {"draft_text": t["text"], "draft_template_id": t["id"], "category": cat,
@@ -410,6 +417,11 @@ class Api:
             out["text"] = self.app.sender.check_text(str(b.get("text", "")))
         if "enabled" in b:
             out["enabled"] = bool(b["enabled"])
+        if "account_id" in b:
+            aid = str(b["account_id"] or "")
+            if aid and not self.app.accounts.get(aid):
+                raise ValidationError("対象のアカウントが見つかりません")
+            out["account_id"] = aid  # 空なら、共通
         return out
 
     def create_template(self, q, b) -> Result:
@@ -417,7 +429,7 @@ class Api:
             v = self._check_template(b)
         except SendRefused as e:
             raise ValidationError(str(e)) from e
-        return _ok(self.app.templates.create(v["category"], v["text"], v.get("enabled", True)), 201)
+        return _ok(self.app.templates.create(v["category"], v["text"], v.get("enabled", True), v.get("account_id", "")), 201)
 
     def update_template(self, q, b, id) -> Result:
         try:

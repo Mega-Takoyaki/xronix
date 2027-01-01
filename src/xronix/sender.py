@@ -12,12 +12,22 @@ class SendRefused(Exception):
 
 
 class Sender:
-    def __init__(self, repo, settings, tokens, x, templates, logger, now=utcnow):
+    def __init__(self, repo, settings, tokens, x, templates, logger, now=utcnow, accounts=None):
+        self.accounts = accounts
         self.repo, self.settings, self.tokens, self.x = repo, settings, tokens, x
         self.templates, self.log, self.now = templates, logger, now
 
-    def today_key(self) -> str:
-        return "sent#" + jst_date(self.now())
+    def today_key(self, account_id: str = "") -> str:
+        return "sent#" + jst_date(self.now()) + (f"#{account_id}" if account_id else "")
+
+    def _account_id(self, m: dict) -> str:
+        if m.get("account_id"):
+            return m["account_id"]
+        p = self.accounts.primary() if self.accounts else None
+        return p["id"] if p else ""
+
+    def sent_today_by_account(self) -> dict[str, int]:
+        return {a["id"]: int((self.repo.get("state", self.today_key(a["id"])) or {}).get("count", 0)) for a in (self.accounts.list() if self.accounts else [])}
 
     def sent_today(self) -> int:
         return int((self.repo.get("state", self.today_key()) or {}).get("count", 0))
@@ -53,6 +63,12 @@ class Sender:
         if count is None:
             self._set(mention_id, m["state"])
             raise SendRefused(f"1日の送信上限（{safety['daily_limit']}件）に達しています")
+        acct_id = self._account_id(m)
+        acct_limit = self.accounts.limit(acct_id, "daily_limit") if self.accounts else 0
+        if self.repo.incr("state", self.today_key(acct_id), "count", 1, max_value=acct_limit or None) is None:
+            self.repo.incr("state", self.today_key(), "count", -1)  # 全体の数を戻す
+            self._set(mention_id, m["state"])
+            raise SendRefused(f"このアカウントの、1日の送信上限（{acct_limit}件）に達しています")
         try:
             token = self.tokens.get_access_token(m.get("account_id", ""))  # 反応が届いたアカウントで、返信する
         except Exception as e:  # noqa: BLE001  トークン取得の失敗は未投稿が確実
@@ -75,6 +91,8 @@ class Sender:
     def _fail(self, mention_id: str, e: Exception, definite: bool) -> None:
         if definite:
             self.repo.incr("state", self.today_key(), "count", -1)
+            m = self.repo.get("mentions", mention_id) or {}
+            self.repo.incr("state", self.today_key(self._account_id(m)), "count", -1)
             self._set(mention_id, "failed", error=str(e))
             self.log.error("send", f"送信失敗（未投稿）: {e}", mention_id=mention_id)
         else:

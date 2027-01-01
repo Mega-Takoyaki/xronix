@@ -27,21 +27,24 @@ class Templates:
     def list(self) -> list[dict]:
         return sorted(self.repo.list("templates"), key=lambda t: (t["category"], t["created_at"]))
 
-    def create(self, category: str, text: str, enabled: bool = True) -> dict:
-        item = {"id": new_id(), "category": category, "text": text.strip(), "enabled": enabled,
+    def create(self, category: str, text: str, enabled: bool = True, account_id: str = "") -> dict:
+        item = {"id": new_id(), "category": category, "text": text.strip(), "enabled": enabled, "account_id": account_id,
                 "use_count": 0, "last_used_at": "", "last_picked_at": "", "created_at": iso(self.now())}
         self.repo.put("templates", item["id"], item)
         return item
 
     def update(self, id: str, **values) -> dict | None:
-        allowed = {k: v for k, v in values.items() if k in ("category", "text", "enabled")}
+        allowed = {k: v for k, v in values.items() if k in ("category", "text", "enabled", "account_id")}
         return self.repo.update_if("templates", id, allowed)
 
     def delete(self, id: str) -> None:
         self.repo.delete("templates", id)
 
-    def pick(self, category: str, exclude_id: str | None = None) -> dict | None:
+    def pick(self, category: str, exclude_id: str | None = None, account_id: str = "") -> dict | None:
+        """アカウント専用の定型文があれば、それを優先する（無ければ、共通の定型文。共通 = account_id が空）。"""
         cands = [t for t in self.repo.list("templates") if t["category"] == category and t["enabled"] and t["id"] != exclude_id]
+        own = [t for t in cands if account_id and t.get("account_id") == account_id]
+        cands = own or [t for t in cands if not t.get("account_id")]
         if not cands:
             return None
         cands.sort(key=lambda t: (t.get("last_picked_at", ""), t["use_count"]))

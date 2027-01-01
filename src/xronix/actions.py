@@ -25,8 +25,14 @@ class ActionEngine:
         self.repo, self.settings, self.x, self.tokens, self.sendq, self.accounts = repo, settings, x, tokens, sendq, accounts
         self.ai, self.templates, self.notifier, self.sender, self.log, self.now = ai, templates, notifier, sender, logger, now
 
-    def _count(self, name: str) -> str:
-        return f"{name}#{jst_date(self.now())}"
+    def _count(self, name: str, account_id: str = "") -> str:
+        return f"{name}#{jst_date(self.now())}" + (f"#{account_id}" if account_id else "")
+
+    def _acct_id(self, item: dict) -> str:
+        if item.get("account_id"):
+            return item["account_id"]
+        p = self.accounts.primary() if self.accounts else None
+        return p["id"] if p else ""
 
     def run(self, item: dict, rule: dict, run: dict | None = None) -> dict:
         """ルールのアクションを順に実行し、結果を記録して保存する。1つが失敗しても、残りは続ける。"""
@@ -67,13 +73,19 @@ class ActionEngine:
 
     def _like(self, item: dict) -> dict:
         limit = self.settings.get("safety")["like_daily_limit"]
+        aid = self._acct_id(item)
+        alimit = self.accounts.limit(aid, "like_daily_limit") if self.accounts else 0
         if self.repo.incr("state", self._count("likes"), "count", 1, max_value=limit) is None:
             return _res("like", False, f"1日のいいね上限（{limit}件）に達したため、付けませんでした")
+        if self.repo.incr("state", self._count("likes", aid), "count", 1, max_value=alimit or None) is None:
+            self.repo.incr("state", self._count("likes"), "count", -1)
+            return _res("like", False, f"このアカウントの、1日のいいね上限（{alimit}件）に達したため、付けませんでした")
         try:
             acct = self.accounts.resolve(item.get("account_id", "")) if self.accounts else None
             self.x.like(self.tokens.get_access_token(item.get("account_id", "")), acct["id"] if acct else self.settings.get("x")["user_id"], item["target_tweet_id"])
         except Exception as e:  # noqa: BLE001
             self.repo.incr("state", self._count("likes"), "count", -1)
+            self.repo.incr("state", self._count("likes", aid), "count", -1)
             self.log.error("action", f"いいねに失敗しました: {e}", mention_id=item["id"])
             return _res("like", False, f"いいねに失敗しました: {e}")
         return _res("like", True, "いいねを付けました")
@@ -95,7 +107,7 @@ class ActionEngine:
             cat = a.get("template_category", "auto")
             if cat == "auto":
                 cat = item.get("category") if item.get("category") in (FAN, QUESTION) else FAN
-            t = self.templates.pick(cat)
+            t = self.templates.pick(cat, account_id=self._acct_id(item))
             return (t["text"], t["id"], "") if t else ("", "", "有効な定型文がありません")
         # AI
         thread = self._thread(item, a["thread_depth"], run) if a.get("context") == "thread" else None
@@ -132,7 +144,7 @@ class ActionEngine:
 
     def _reply(self, item: dict, a: dict, run: dict | None) -> dict:
         t = a["type"]
-        stop = limits.reached(self.repo, self.settings, self.now(), item)  # 会話が終わらなくなることを避ける（返信案も作らない）
+        stop = limits.reached(self.repo, self.settings, self.now(), item, accounts=self.accounts)  # 会話が終わらなくなることを避ける（返信案も作らない）
         if stop:
             item.update(draft_text="", draft_template_id="", state="done", limit_reached=True)
             self.log.info("action", stop, mention_id=item["id"])
@@ -147,14 +159,21 @@ class ActionEngine:
         # 承認なしで送信する
         limit = self.settings.get("safety")["auto_daily_limit"]
         key = self._count("autosent")
+        aid = self._acct_id(item)
+        akey = self._count("autosent", aid)
+        alimit = self.accounts.limit(aid, "auto_daily_limit") if self.accounts else 0
         if self.repo.incr("state", key, "count", 1, max_value=limit) is None:
             return _res(t, True, f"1日の自動送信の上限（{limit}件）に達したため、承認待ちに入れました")
+        if self.repo.incr("state", akey, "count", 1, max_value=alimit or None) is None:
+            self.repo.incr("state", key, "count", -1)
+            return _res(t, True, f"このアカウントの、1日の自動送信の上限（{alimit}件）に達したため、承認待ちに入れました")
         self.repo.put("mentions", item["id"], item)  # 送信の前に、状態を保存する
         try:
             # すぐには送らず、送信キューに入れる。間隔（秒、ランダムな幅つき）をあけて、1件ずつ送る
-            self.sendq.enqueue(item["id"], draft, auto=True, autosent_key=key)
+            self.sendq.enqueue(item["id"], draft, auto=True, autosent_key=key, autosent_acct_key=akey)
         except SendRefused as e:
             self.repo.incr("state", key, "count", -1)
+            self.repo.incr("state", akey, "count", -1)
             item.update(self.repo.get("mentions", item["id"]) or {})
             return _res(t, False, f"送信キューに入れられなかったため、承認待ちに入れました: {e}")
         item.update(self.repo.get("mentions", item["id"]) or {})
